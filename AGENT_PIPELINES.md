@@ -1220,3 +1220,364 @@ output: `1: import ...
 
 ---
 
+## 5. Search Operations Pipeline
+
+Унифицированный поиск по содержимому файлов и именам файлов с использованием ripgrep.
+
+**Расположение:** `src/tools/search.ts:38-428`
+
+**ASCII схема (упрощённая):**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       SEARCH OPERATIONS PIPELINE                        │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────┐
+│ call search tool         │ ← Parameters: query, search_type, options...
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Determine search_type (line 48)                       │
+│ - "text": search in file contents                     │
+│ - "files": search file names                          │
+│ - "both": both searches (default)                     │
+└────────┬───────────────────────────────────────────────┘
+         │
+    ┌────┴─────┐
+    │          │
+    ▼          ▼
+┌─────────┐ ┌─────────────────────────────────────────┐
+│ Text    │ │ Files                                   │
+│ Search  │ │ Search                                  │
+└────┬────┘ └────┬────────────────────────────────────┘
+     │           │
+     │           ▼
+     │      ┌─────────────────────────────────────────┐
+     │      │ findFilesByPattern() (line 259-339)    │
+     │      │ - Walk directory tree (max depth: 10)  │
+     │      │ - Calculate file scores                │
+     │      │ - Return sorted results                │
+     │      └────┬────────────────────────────────────┘
+     │           │
+     ▼           │
+┌──────────────────────────────────────────────┐        │
+│ executeRipgrep() (line 112-222)             │        │
+│                                              │        │
+│ Build ripgrep arguments:                    │        │
+│ - --json --with-filename --line-number      │        │
+│ - --ignore-case (if not case_sensitive)     │        │
+│ - --word-regexp (if whole_word)             │        │
+│ - --fixed-strings (if not regex)            │        │
+│ - --max-count N (if max_results)            │        │
+│ - --type filters (if file_types)            │        │
+│ - --glob patterns (include/exclude)         │        │
+│ - Default excludes: .git, node_modules      │        │
+│                                              │        │
+│ Spawn ripgrep process                        │        │
+│ Parse JSON output line by line              │        │
+│ Extract: file, line, column, text, match    │        │
+└──────────────┬───────────────────────────────┘        │
+               │                                        │
+               └──────────┬─────────────────────────────┘
+                          │
+                          ▼
+               ┌──────────────────────────────────────┐
+               │ Format unified results (line 91-95) │
+               │ - Combine text and file results     │
+               │ - Return formatted string            │
+               └──────────┬───────────────────────────┘
+                          │
+                          ▼
+               ┌──────────────────────────────────────┐
+               │ Return ToolResult                    │
+               │ { success: true, output: "..." }     │
+               └──────────────────────────────────────┘
+```
+
+**Ripgrep команда пример:**
+
+```bash
+rg --json --with-filename --line-number --column \
+   --no-heading --color=never --ignore-case \
+   --max-count 50 --type ts \
+   --glob '*.tsx' --glob '!*.test.ts' \
+   --no-require-git --follow \
+   --glob '!.git/**' --glob '!node_modules/**' \
+   "search query" /path/to/directory
+```
+
+**Scoring для file search:**
+- Exact match: 100
+- Contains query: 80
+- Path contains: 60
+- Fuzzy match: 10-40
+
+---
+
+## 6. Todo List Management Pipeline
+
+Создание и обновление визуальных todo списков для планирования задач.
+
+**Расположение:** `src/tools/todo-tool.ts`
+
+### 6.1. Create Todo List (сокращённая схема)
+
+```
+call create_todo_list → Validate todos → Store → Format with colors → Return
+```
+
+**Цветовое кодирование (ANSI):**
+- `\x1b[32m` (Green): completed ●
+- `\x1b[36m` (Cyan): in_progress ◐
+- `\x1b[37m` (White): pending ○
+
+**Приоритеты:**
+- 🔴 high
+- 🟡 medium
+- 🟢 low
+
+### 6.2. Update Todo List (сокращённая схема)
+
+```
+call update_todo_list → Find todos by ID → Update fields → Format → Return
+```
+
+---
+
+## 7. Bash Command Execution Pipeline
+
+Выполнение системных команд с поддержкой подтверждения и специальной обработки `cd`.
+
+**Расположение:** `src/tools/bash.ts:13-69`
+
+**ASCII схема (сокращённая):**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                   BASH COMMAND EXECUTION PIPELINE                       │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────┐
+│ call bash tool           │ ← Parameters: command, timeout?
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Request user confirmation (line 16-32)                │
+│ Show: Command + Working directory                     │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼ confirmed
+      ┌──┴──────┐
+      │ cd      │ Yes  ┌────────────────────────────────┐
+      │ command?│─────→│ Special handling (line 34-49)  │
+      └──┬──────┘      │ - Extract directory            │
+         │ No          │ - Call process.chdir()         │
+         │             │ - Return new path              │
+         │             └────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Execute command via exec() (line 51-55)               │
+│ Options:                                               │
+│ - cwd: this.currentDirectory                          │
+│ - timeout: 30000ms (default)                          │
+│ - maxBuffer: 1MB                                       │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Capture stdout and stderr                             │
+│ Return combined output (line 57)                       │
+│ Format: stdout + "\nSTDERR:\n" + stderr               │
+└────────────────────────────────────────────────────────┘
+```
+
+**Особенности:**
+- `cd` команды меняют внутреннее состояние `currentDirectory`
+- Timeout по умолчанию: 30 секунд
+- Stderr добавляется в output с префиксом "STDERR:"
+
+---
+
+## 8. Confirmation System Flow
+
+Система подтверждения пользователя для чувствительных операций.
+
+**Расположение:** `src/utils/confirmation-service.ts`
+
+**ASCII схема:**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      CONFIRMATION SYSTEM FLOW                           │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────────────┐
+│ Tool wants to execute sensitive  │ (file/bash operation)
+│ operation                        │
+└────────┬─────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Check session flags (line 50-56)                      │
+│ sessionFlags = {                                       │
+│   allOperations: boolean,                             │
+│   fileOperations: boolean,                            │
+│   bashCommands: boolean                               │
+│ }                                                      │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴─────────┐
+      │ Any flag   │ Yes  ┌─────────────────────────────┐
+      │ allows it? │─────→│ Skip confirmation           │
+      └──┬─────────┘      │ Execute immediately         │
+         │ No             └─────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Emit 'confirmation-requested' event (line 74-76)      │
+│ EventEmitter → UI listens for this                    │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ UI shows confirmation dialog                          │
+│ - Operation name                                       │
+│ - Filename (if applicable)                            │
+│ - Content preview                                      │
+│ - Checkbox: "Don't ask again for [operation type]"    │
+│                                                        │
+│ User chooses:                                          │
+│ - [Approve]                                            │
+│ - [Approve All] (sets allOperations flag)             │
+│ - [Deny]                                               │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Wait for UI response via Promise (line 78)            │
+│ resolver called by UI event handler                    │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──────────┐
+      │ Don't ask   │ Yes  ┌────────────────────────────┐
+      │ again?      │─────→│ Set session flag (81-88)   │
+      └──┬──────────┘      │ - fileOperations: true     │
+         │ No              │ - bashCommands: true       │
+         │                 │ - allOperations: true      │
+         │                 └────────────────────────────┘
+         ▼
+      ┌──┴──────┐
+      │Approved?│ Yes  ┌─────────────────────────────────┐
+      │         │─────→│ Return { confirmed: true, ... } │
+      └──┬──────┘      └─────────────────────────────────┘
+         │ No
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Return { confirmed: false, feedback?: string }        │
+│ Tool returns error to agent                            │
+└────────────────────────────────────────────────────────┘
+```
+
+**Session Flags:**
+
+| Flag | Effect | Set By |
+|------|--------|--------|
+| `allOperations` | Bypass ALL confirmations | Shift+Tab toggle, "Approve All" |
+| `fileOperations` | Bypass file ops only | "Don't ask again" in file dialog |
+| `bashCommands` | Bypass bash only | "Don't ask again" in bash dialog |
+
+**Special Cases:**
+- `/commit-and-push` command implicitly sets `allOperations = true`
+- Headless mode sets `allOperations = true` at initialization
+- Flags reset when session ends
+
+---
+
+## Заключение
+
+Эта документация охватывает все основные пайплайны в Grok CLI:
+
+### Промт-пайплайны:
+1. **Main Message Processing** - основной цикл агента с tool execution
+2. **Commit Generation** - AI-генерация commit messages
+3. **Morph Fast Apply** - высокоскоростное редактирование кода
+
+### Tool-пайплайны:
+4. **File Operations** - view, create, str_replace
+5. **Search** - текстовый и файловый поиск
+6. **Todo Management** - планирование задач
+7. **Bash Execution** - выполнение команд
+8. **Confirmation** - система подтверждений
+
+### Ключевые архитектурные паттерны:
+
+**1. Agent Loop Pattern**
+```
+while (toolRounds < maxToolRounds && hasToolCalls) {
+  response = callAPI()
+  if (response.tool_calls) {
+    results = executeTools()
+    addToContext()
+    continue
+  }
+  break
+}
+```
+
+**2. Streaming Pattern**
+```
+for await (chunk of stream) {
+  yield content | tool_calls | tool_result | token_count | done
+}
+```
+
+**3. Confirmation Pattern**
+```
+if (!sessionFlag) {
+  confirmed = await requestConfirmation()
+  if (confirmed.dontAskAgain) setSessionFlag()
+  if (!confirmed) return error
+}
+proceed()
+```
+
+**4. Two-Level Prompting (Morph)**
+```
+Level 1: Main Agent → knows how to use edit_file
+Level 2: Morph Model → applies edits with XML prompt
+```
+
+**5. Context Accumulation**
+```
+messages[] += user_message
+messages[] += assistant_response
+messages[] += tool_results
+→ Full context in every API call
+```
+
+### Данные между промтами:
+
+Все промты связаны через единый массив `messages`:
+```typescript
+messages: GrokMessage[] = [
+  { role: "system", content: systemPrompt },
+  { role: "user", content: userMessage },
+  { role: "assistant", content: response, tool_calls: [...] },
+  { role: "tool", tool_call_id: id, content: result },
+  // ... цикл продолжается с полным контекстом
+]
+```
+
+Это обеспечивает:
+- **Память** - агент помнит все предыдущие действия
+- **Контекст** - каждый tool call имеет полную историю
+- **Согласованность** - решения основаны на всей conversation
+
+---
+
+**Конец документации Agent Pipelines**
+
