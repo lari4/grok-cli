@@ -225,3 +225,183 @@ feat: add SearchTool for unified file and content search
 
 ---
 
+## Промты для редактирования кода
+
+### 3.1. Morph Fast Apply - Высокоскоростное редактирование кода
+
+**Расположение:**
+- `src/tools/morph-editor.ts:19-40` (инструкции для главного агента)
+- `src/grok/tools.ts:247-271` (описание инструмента)
+- `src/tools/morph-editor.ts:111-143` (промт для Morph API)
+
+**Назначение:** Высокоскоростное применение изменений к коду с использованием специализированной модели Morph Fast Apply. Обеспечивает редактирование со скоростью 4,500+ токенов/сек с точностью 98%.
+
+**Требования:**
+- Переменная окружения `MORPH_API_KEY` должна быть установлена
+- Работает только с существующими файлами
+- Используется модель `morph-v3-large` через API `https://api.morphllm.com/v1`
+
+**Как работает:**
+1. Главный Grok агент получает запрос на редактирование файла
+2. Агент использует инструмент `edit_file` с тремя параметрами:
+   - `target_file`: путь к файлу
+   - `instructions`: краткое описание того, что делает редактирование
+   - `code_edit`: фрагмент кода с изменениями и маркерами `// ... existing code ...`
+3. Инструмент читает текущий код файла
+4. Формирует специальный промт для Morph модели
+5. Morph модель применяет изменения к оригинальному коду
+6. Результат записывается обратно в файл
+
+**Промт для главного агента (инструкции по использованию edit_file):**
+
+```
+Use this tool to make an edit to an existing file.
+
+This will be read by a less intelligent model, which will quickly apply the edit.
+You should make it clear what the edit is, while also minimizing the unchanged code you write.
+
+When writing the edit, you should specify each edit in sequence, with the special comment
+// ... existing code ... to represent unchanged code in between edited lines.
+
+For example:
+
+// ... existing code ...
+FIRST_EDIT
+// ... existing code ...
+SECOND_EDIT
+// ... existing code ...
+THIRD_EDIT
+// ... existing code ...
+
+You should still bias towards repeating as few lines of the original file as possible to convey the change.
+But, each edit should contain sufficient context of unchanged lines around the code you're editing to resolve ambiguity.
+
+DO NOT omit spans of pre-existing code (or comments) without using the // ... existing code ... comment
+to indicate its absence. If you omit the existing code comment, the model may inadvertently delete these lines.
+
+If you plan on deleting a section, you must provide context before and after to delete it.
+If the initial code is:
+```
+code
+Block 1
+Block 2
+Block 3
+code
+```
+
+And you want to remove Block 2, you would output:
+```
+// ... existing code ...
+Block 1
+Block 3
+// ... existing code ...
+```
+
+Make sure it is clear what the edit should be, and where it should be applied.
+
+Make edits to a file in a single edit_file call instead of multiple edit_file calls to the same file.
+The apply model can handle many distinct edits at once.
+```
+
+**Промт, отправляемый в Morph API:**
+
+```xml
+<instruction>{instructions от главного агента}</instruction>
+<code>{полный текущий код файла}</code>
+<update>{code_edit от главного агента с маркерами // ... existing code ...}</update>
+```
+
+**Технические детали:**
+- **API endpoint:** `https://api.morphllm.com/v1/chat/completions`
+- **Модель:** `morph-v3-large`
+- **Роль сообщения:** `user`
+- **Формат:** XML-теги для структурирования данных
+- **Авторизация:** Bearer token из `MORPH_API_KEY`
+
+**Параметры инструмента:**
+
+```typescript
+{
+  target_file: string,    // Путь к файлу для редактирования
+  instructions: string,   // Описание редактирования от первого лица
+  code_edit: string      // Код с изменениями и маркерами // ... existing code ...
+}
+```
+
+**Пример работы:**
+
+Шаг 1 - Главный агент вызывает `edit_file`:
+```typescript
+{
+  target_file: "src/utils/helper.ts",
+  instructions: "I am adding error handling to the parseData function",
+  code_edit: `
+// ... existing code ...
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+// ... existing code ...
+  `
+}
+```
+
+Шаг 2 - Промт для Morph API:
+```xml
+<instruction>I am adding error handling to the parseData function</instruction>
+<code>
+import { SomeType } from './types';
+
+export function parseData(input: string) {
+  return JSON.parse(input);
+}
+
+export function otherFunction() {
+  // some code
+}
+</code>
+<update>
+// ... existing code ...
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+// ... existing code ...
+</update>
+```
+
+Шаг 3 - Morph возвращает полный обновленный код:
+```typescript
+import { SomeType } from './types';
+
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+
+export function otherFunction() {
+  // some code
+}
+```
+
+**Важные правила:**
+- НЕ используйте `edit_file` для несуществующих файлов
+- Всегда используйте маркеры `// ... existing code ...` для обозначения неизменённого кода
+- Предоставляйте достаточный контекст вокруг изменений для устранения неоднозначности
+- Делайте все изменения в одном вызове `edit_file`, а не в нескольких
+- Используйте синтаксис комментариев соответствующего языка (например, `# ... existing code ...` для Python)
+
+---
+
