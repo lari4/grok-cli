@@ -159,3 +159,69 @@ When working on this project:
 
 ---
 
+## Промты для генерации контента
+
+### 2.1. Генерация commit messages
+
+**Расположение:**
+- `src/index.ts:154-163` (headless режим)
+- `src/hooks/use-input-handler.ts:419-428` (интерактивный режим)
+
+**Назначение:** Автоматическая генерация профессиональных git commit messages на основе staged изменений. Используется командой `/commit-and-push`.
+
+**Как работает:**
+1. Выполняет `git status` для получения информации о состоянии репозитория
+2. Выполняет `git diff --cached` для получения staged изменений
+3. Формирует промт с этими данными и отправляет AI
+4. AI возвращает только commit message, без дополнительного текста
+5. Сообщение используется для создания коммита
+
+**Требования к результату:**
+- Следовать conventional commit format (feat:, fix:, docs:, chore:, etc.)
+- Длина не более 72 символов
+- Только commit message, без объяснений или дополнительного текста
+
+**Промт:**
+
+```
+Generate a concise, professional git commit message for these changes:
+
+Git Status:
+{вывод команды 'git status'}
+
+Git Diff (staged changes):
+{вывод команды 'git diff --cached' или "No staged changes shown"}
+
+Follow conventional commit format (feat:, fix:, docs:, etc.) and keep it under 72 characters.
+Respond with ONLY the commit message, no additional text.
+```
+
+**Технические детали:**
+- Роль сообщения: `user`
+- Используется метод `processUserMessage()` в headless режиме
+- Используется метод `processUserMessageStream()` в интерактивном режиме
+- Результат извлекается из ответа AI и используется в `git commit -m "..."`
+
+**Пример работы:**
+
+Входные данные:
+```
+Git Status:
+On branch main
+Changes to be committed:
+  modified:   src/agent.ts
+  new file:   src/tools/search.ts
+
+Git Diff:
++ export class SearchTool {
++   async execute(query: string) { ... }
++ }
+```
+
+Ожидаемый результат AI:
+```
+feat: add SearchTool for unified file and content search
+```
+
+---
+
