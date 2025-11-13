@@ -711,3 +711,512 @@ Chat History Updates:
 
 ---
 
+## 3. Morph Fast Apply Pipeline
+
+Высокоскоростной пайплайн редактирования кода с использованием специализированной Morph модели. Позволяет применять изменения к коду со скоростью 4,500+ токенов/сек с точностью 98%.
+
+**Расположение:** `src/tools/morph-editor.ts:42-143`
+
+**Требования:** Переменная окружения `MORPH_API_KEY` должна быть установлена
+
+**Промты используемые:**
+1. Инструкции для главного агента по использованию `edit_file` tool (см. PROMPTS_DOCUMENTATION.md раздел 3.1)
+2. XML-промт для Morph API модели
+
+**ASCII схема:**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    MORPH FAST APPLY PIPELINE                            │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────┐
+│ Main Agent decides to    │ ← Called from Main Message Processing Pipeline
+│ use edit_file tool       │   via executeTool()
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Extract parameters from tool_call (line 48):          │
+│ - targetFile: string                                   │
+│ - instructions: string (что мы делаем)                 │
+│ - codeEdit: string (код с // ... existing code ...)   │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Resolve path and check exists (line 48-55)            │
+│ path.resolve(targetFile)                               │
+│ fs.pathExists(resolvedPath)                            │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │File │ No   ┌─────────────────────────────────┐
+      │exist│─────→│ Return error:                   │
+      │ ?   │      │ "File not found: {targetFile}"  │
+      └──┬──┘      └─────────────────────────────────┘
+         │ Yes
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Check MORPH_API_KEY configured (line 57-62)           │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │ Key │ No   ┌─────────────────────────────────┐
+      │ set?│─────→│ Return error:                   │
+      │     │      │ "MORPH_API_KEY not configured"  │
+      └──┬──┘      └─────────────────────────────────┘
+         │ Yes
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Read initial code (line 65)                           │
+│ initialCode = await fs.readFile(resolvedPath, "utf-8")│
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Request user confirmation (line 68-86)                │
+│ → See Confirmation System Flow                         │
+│                                                        │
+│ Show:                                                  │
+│ - Operation: "Edit file with Morph Fast Apply"        │
+│ - Filename: targetFile                                │
+│ - Content:                                             │
+│   Instructions: {instructions}                         │
+│   Edit: {codeEdit}                                    │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │Conf-│ No   ┌─────────────────────────────────┐
+      │irmed│─────→│ Return error:                   │
+      │ ?   │      │ "File edit cancelled by user"   │
+      └──┬──┘      └─────────────────────────────────┘
+         │ Yes
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Call Morph API (line 89, 111-143)                     │
+│ callMorphApply(instructions, initialCode, codeEdit)   │
+│                                                        │
+│ API Request:                                           │
+│ ┌──────────────────────────────────────────────┐     │
+│ │ POST https://api.morphllm.com/v1/chat/       │     │
+│ │      completions                              │     │
+│ │                                               │     │
+│ │ Headers:                                      │     │
+│ │   Authorization: Bearer {MORPH_API_KEY}       │     │
+│ │   Content-Type: application/json              │     │
+│ │                                               │     │
+│ │ Body: {                                       │     │
+│ │   model: "morph-v3-large",                    │     │
+│ │   messages: [{                                │     │
+│ │     role: "user",                             │     │
+│ │     content: "<instruction>...</instruction>  │     │
+│ │               <code>...</code>                │     │
+│ │               <update>...</update>"           │     │
+│ │   }]                                          │     │
+│ │ }                                             │     │
+│ └──────────────────────────────────────────────┘     │
+│                                                        │
+│ PROMPT STRUCTURE:                                     │
+│ <instruction>{instructions}</instruction>             │
+│ <code>{initialCode}</code>                            │
+│ <update>{codeEdit}</update>                           │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Morph API Response:                                    │
+│ {                                                      │
+│   choices: [{                                          │
+│     message: {                                         │
+│       content: "{полный обновленный код файла}"        │
+│     }                                                  │
+│   }]                                                   │
+│ }                                                      │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Extract merged code from response (line 136)          │
+│ mergedCode = response.data.choices[0].message.content  │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Write merged code to file (line 92)                   │
+│ await fs.writeFile(resolvedPath, mergedCode, "utf-8") │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Generate diff for display (line 95-97)                │
+│ const diff = generateDiff(oldLines, newLines, file)   │
+│ → Unified diff format with 3 lines context            │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Return ToolResult (line 99-102)                       │
+│ {                                                      │
+│   success: true,                                       │
+│   output: diff (показывает изменения)                 │
+│ }                                                      │
+└────────────────────────────────────────────────────────┘
+```
+
+**Данные передаваемые между компонентами:**
+
+```typescript
+// От главного агента → Morph tool
+toolCall: GrokToolCall = {
+  id: "call_abc123",
+  type: "function",
+  function: {
+    name: "edit_file",
+    arguments: JSON.stringify({
+      target_file: "src/utils/helper.ts",
+      instructions: "I am adding error handling to the parseData function",
+      code_edit: `
+// ... existing code ...
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+// ... existing code ...
+      `
+    })
+  }
+}
+
+// Read from file system
+initialCode: string = `
+import { SomeType } from './types';
+
+export function parseData(input: string) {
+  return JSON.parse(input);
+}
+
+export function otherFunction() {
+  // some code
+}
+`
+
+// Sent to Morph API
+morphPrompt: string = `
+<instruction>I am adding error handling to the parseData function</instruction>
+<code>
+import { SomeType } from './types';
+
+export function parseData(input: string) {
+  return JSON.parse(input);
+}
+
+export function otherFunction() {
+  // some code
+}
+</code>
+<update>
+// ... existing code ...
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+// ... existing code ...
+</update>
+`
+
+// Received from Morph API
+mergedCode: string = `
+import { SomeType } from './types';
+
+export function parseData(input: string) {
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    console.error('Failed to parse data:', error);
+    return null;
+  }
+}
+
+export function otherFunction() {
+  // some code
+}
+`
+
+// Returned to main agent
+toolResult: ToolResult = {
+  success: true,
+  output: `
+@@ -2,7 +2,11 @@
+ import { SomeType } from './types';
+
+-export function parseData(input: string) {
+-  return JSON.parse(input);
++export function parseData(input: string) {
++  try {
++    return JSON.parse(input);
++  } catch (error) {
++    console.error('Failed to parse data:', error);
++    return null;
++  }
+ }
+  `
+}
+```
+
+**Ключевые моменты:**
+
+1. **Двухуровневая система промтов:**
+   - Уровень 1: Главный агент получает инструкции как использовать `edit_file`
+   - Уровень 2: Morph модель получает XML-промт с instruction, code, update
+
+2. **Marker system:**
+   - `// ... existing code ...` маркеры показывают где находится неизменённый код
+   - Morph модель "понимает" что нужно сохранить код между маркерами
+   - Главный агент должен использовать эти маркеры в `code_edit`
+
+3. **Скорость:**
+   - Morph специализирована на быстром применении изменений
+   - Не нужно генерировать весь файл - только применить правки
+   - 4,500+ токенов/сек vs ~100 токенов/сек для обычной генерации
+
+4. **Точность:**
+   - 98% accuracy для code edits
+   - Сохраняет форматирование и стиль кода
+   - Минимизирует случайные изменения
+
+---
+
+## 4. File Operations Pipelines
+
+Пайплайны для базовых файловых операций: просмотр, создание и редактирование файлов.
+
+### 4.1. View File Pipeline
+
+**Расположение:** `src/tools/text-editor.ts:11-69`
+
+**Назначение:** Просмотр содержимого файла или листинга директории с опциональной пагинацией.
+
+**ASCII схема:**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         VIEW FILE PIPELINE                              │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────┐
+│ Main Agent calls         │ ← Parameters: path, start_line?, end_line?
+│ view_file tool           │
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Resolve path (line 16)                                │
+│ const resolvedPath = path.resolve(filePath)            │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Check exists (line 18)                                │
+│ if (!fs.pathExists(resolvedPath))                     │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──────┐
+      │ Exists? │ No   ┌─────────────────────────────────┐
+      │         │─────→│ Return error:                   │
+      │         │      │ "Path not found: {filePath}"    │
+      └──┬──────┘      └─────────────────────────────────┘
+         │ Yes
+         ▼
+      ┌──┴────────┐
+      │ Directory │ Yes  ┌────────────────────────────────┐
+      │ ?         │─────→│ List directory (line 21-26)    │
+      └──┬────────┘      │ - Get all entries              │
+         │ No            │ - Format as tree               │
+         │               │ - Return listing               │
+         │               └────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Read file content (line 29)                           │
+│ const content = await fs.readFile(resolvedPath)       │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Split into lines (line 30)                            │
+│ const lines = content.split('\n')                     │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴────────┐
+      │ viewRange │ Yes  ┌────────────────────────────────┐
+      │ specified?│─────→│ Extract range (line 32-42)     │
+      └──┬────────┘      │ - Slice lines[start...end]     │
+         │ No            │ - Add line numbers             │
+         │               │ - Return formatted             │
+         │               └────────────────────────────────┘
+         ▼
+      ┌──┴────────┐
+      │ Lines > 10│ Yes  ┌────────────────────────────────┐
+      │ ?         │─────→│ Return first 10 + message      │
+      └──┬────────┘      │ (line 45-56)                   │
+         │ No            │ "+X more lines available"      │
+         │               └────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Return full file with line numbers (line 58-62)       │
+│ Format: "1: line content"                              │
+└────────────────────────────────────────────────────────┘
+```
+
+**Выходные форматы:**
+
+```typescript
+// Директория
+output: `Contents of ./src/:
+  file1.ts
+  file2.ts
+  subdirectory/
+`
+
+// Файл с range
+output: `10: function example() {
+11:   return true;
+12: }
+`
+
+// Большой файл (>10 строк)
+output: `1: import ...
+2: export ...
+...
+10: }
++45 more lines available (use start_line and end_line to view more)
+`
+
+// Полный файл
+output: `1: import ...
+2: export ...
+3: ...
+15: }
+`
+```
+
+---
+
+### 4.2. Create File Pipeline
+
+**Расположение:** `src/tools/text-editor.ts:166-228`
+
+**Назначение:** Создание нового файла с указанным содержимым.
+
+**ASCII схема (сокращённая):**
+
+```
+┌──────────────────────────┐
+│ call create_file         │ ← Parameters: path, content
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Request user confirmation (line 171-192)              │
+│ Show: Preview of file content to be created           │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼ confirmed
+┌────────────────────────────────────────────────────────┐
+│ Create directory path if needed (line 204)            │
+│ await fs.ensureDir(path.dirname(resolvedPath))        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Write file (line 205)                                 │
+│ await fs.writeFile(resolvedPath, content, "utf-8")    │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Add to edit history (line 207-211)                    │
+│ For undo support                                       │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Generate diff showing new file (line 214-216)         │
+│ Return ToolResult with diff                            │
+└────────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.3. String Replace Pipeline
+
+**Расположение:** `src/tools/text-editor.ts:71-164`
+
+**Назначение:** Замена текста в существующем файле с поддержкой fuzzy matching.
+
+**ASCII схема (сокращённая):**
+
+```
+┌──────────────────────────┐
+│ call str_replace_editor  │ ← Parameters: path, old_str, new_str, replace_all?
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Read file content (line 87)                           │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──────┐
+      │old_str  │ No   ┌────────────────────────────────┐
+      │ found?  │─────→│ Try fuzzy match (line 90-93)   │
+      └──┬──────┘      │ For multi-line functions       │
+         │ Yes          └────────┬───────────────────────┘
+         │                       │
+         │                       ▼
+         │                  ┌────┴────┐
+         │                  │ Found?  │ No → Return error
+         │                  └────┬────┘
+         │                       │ Yes
+         │◄──────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Request user confirmation (line 110-136)              │
+│ Show: Diff preview of changes                         │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼ confirmed
+┌────────────────────────────────────────────────────────┐
+│ Replace content (line 138-141)                        │
+│ if (replaceAll): split + join                         │
+│ else: replace first occurrence                        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Write file + generate diff                            │
+│ Return ToolResult with diff                            │
+└────────────────────────────────────────────────────────┘
+```
+
+**Fuzzy Matching:**
+- Используется для многострочных функций
+- Нормализует пробелы и кавычки
+- Сопоставляет структуру кода, а не точный текст
+- См. `src/tools/text-editor.ts:411-454`
+
+---
+
