@@ -380,3 +380,334 @@ type StreamingChunk =
 
 ---
 
+## 2. Commit Message Generation Pipeline
+
+Специализированный пайплайн для автоматической генерации git commit messages на основе staged изменений. Использует AI для анализа `git status` и `git diff` и создания профессионального commit message.
+
+**Расположение:**
+- Headless режим: `src/index.ts:110-228`
+- Интерактивный режим: `src/hooks/use-input-handler.ts:347-548`
+
+**Триггер:** Команда `grok git commit-and-push` или `/commit-and-push` в чате
+
+**Промты используемые:**
+1. Системный промт агента (стандартный)
+2. Специальный промт для генерации commit message (см. PROMPTS_DOCUMENTATION.md раздел 2.1)
+
+### 2.1. Headless Mode Pipeline
+
+**Назначение:** Выполнение commit и push без UI взаимодействия (напрямую из командной строки).
+
+**ASCII схема:**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              COMMIT MESSAGE GENERATION PIPELINE (Headless)              │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────────────┐
+│ Command: grok git commit-and-push│ ← Entry point (index.ts:403-404)
+└────────┬─────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Create GrokAgent (line 117)                           │
+│ - Load API key, base URL, model                       │
+│ - Initialize system prompt                            │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Enable auto-approval (line 121)                       │
+│ confirmationService.setSessionFlag("allOperations")   │
+│ → Bypass all confirmations for bash/file operations   │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 1: Check for changes                             │
+│ Execute: git status --porcelain (line 127-134)        │
+│ via agent.executeBashCommand()                        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │Empty│ Yes  ┌─────────────────────────────────┐
+      │ ?   │─────→│ Log error & Exit(1)             │
+      └──┬──┘      │ "No changes to commit"          │
+         │ No      └─────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 2: Stage all changes                             │
+│ Execute: git add . (line 139-148)                     │
+│ via agent.executeBashCommand()                        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │Error│ Yes  ┌─────────────────────────────────┐
+      │ ?   │─────→│ Log error & Exit(1)             │
+      └──┬──┘      │ "Failed to stage changes"       │
+         │ No      └─────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 3: Get diff of staged changes                    │
+│ Execute: git diff --cached (line 151)                 │
+│ via agent.executeBashCommand()                        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 4: Generate commit message prompt                │
+│ (line 154-163)                                        │
+│                                                        │
+│ PROMPT TEMPLATE:                                      │
+│ ┌────────────────────────────────────────────────┐   │
+│ │ Generate a concise, professional git commit    │   │
+│ │ message for these changes:                     │   │
+│ │                                                 │   │
+│ │ Git Status:                                    │   │
+│ │ ${initialStatusResult.output}                  │   │
+│ │                                                 │   │
+│ │ Git Diff (staged changes):                     │   │
+│ │ ${diffResult.output}                           │   │
+│ │                                                 │   │
+│ │ Follow conventional commit format              │   │
+│ │ (feat:, fix:, docs:, etc.) and keep it        │   │
+│ │ under 72 characters.                           │   │
+│ │ Respond with ONLY the commit message,          │   │
+│ │ no additional text.                            │   │
+│ └────────────────────────────────────────────────┘   │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 5: Call AI for message generation                │
+│ agent.processUserMessage(commitPrompt) (line 167)     │
+│                                                        │
+│ Flow через Main Pipeline:                             │
+│ ┌────────────────────────────────────────────────┐   │
+│ │ System Prompt (agent instructions)             │   │
+│ │           +                                     │   │
+│ │ User Message (commit prompt)                   │   │
+│ │           ↓                                     │   │
+│ │ Grok APICall                                   │   │
+│ │           ↓                                     │   │
+│ │ Response: "feat: add new search feature"       │   │
+│ └────────────────────────────────────────────────┘   │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 6: Extract commit message (line 171-176)         │
+│ Find last assistant entry in ChatEntry[]              │
+│ Extract content from response                          │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 7: Clean commit message (line 184)               │
+│ - Remove leading/trailing quotes                      │
+│ - Trim whitespace                                      │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 8: Execute commit                                │
+│ Execute: git commit -m "${cleanCommitMessage}"        │
+│ (line 188-189)                                        │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴──┐
+      │Error│ Yes  ┌─────────────────────────────────┐
+      │ ?   │─────→│ Log error & Exit(1)             │
+      └──┬──┘      │ "Failed to create commit"       │
+         │ No      └─────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ STEP 9: Push to remote                                │
+│ Execute: git push (line 200)                          │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+      ┌──┴───┐
+      │Error?│ Yes  ┌─────────────────────────────────┐
+      │"no   │─────→│ Try: git push -u origin HEAD    │
+      │upstr"│      │ (line 207-209)                  │
+      └──┬───┘      └────────┬────────────────────────┘
+         │ No               │
+         │                  ▼
+         │              ┌───┴───┐
+         │              │Error? │ Yes ┌──────────────┐
+         │              │       │────→│Log & Exit(1) │
+         │              └───┬───┘     └──────────────┘
+         │                  │ No
+         ▼                  │
+┌────────────────────────┐  │
+│ SUCCESS                │◄─┘
+│ Exit(0)                │
+└────────────────────────┘
+```
+
+**Данные передаваемые между шагами:**
+
+```typescript
+// Шаг 1 → Шаг 4
+initialStatusResult: ToolResult {
+  success: true,
+  output: "M  src/file.ts\nA  src/new.ts\n..."
+}
+
+// Шаг 3 → Шаг 4
+diffResult: ToolResult {
+  success: true,
+  output: "+function newFeature() {...}\n-old code\n..."
+}
+
+// Шаг 4 → Шаг 5
+commitPrompt: string = "Generate a concise, professional git commit message..."
+
+// Шаг 5 → Шаг 6
+commitMessageEntries: ChatEntry[] = [
+  { type: "user", content: commitPrompt },
+  { type: "assistant", content: "feat: add new search feature" }
+]
+
+// Шаг 6 → Шаг 7
+commitMessage: string = "feat: add new search feature"
+
+// Шаг 7 → Шаг 8
+cleanCommitMessage: string = "feat: add new search feature" (без кавычек)
+```
+
+**Ключевые моменты:**
+
+1. **Auto-approval режим:**
+   - Все bash команды выполняются без подтверждения
+   - Критично для headless режима
+   - Установлен через `confirmationService.setSessionFlag("allOperations", true)`
+
+2. **Error handling:**
+   - Каждый шаг проверяется на ошибки
+   - При ошибке - немедленный exit с кодом 1
+   - Логирование всех ошибок в stderr
+
+3. **Git push логика:**
+   - Сначала пытается простой `git push`
+   - Если ошибка "no upstream branch" → пробует `git push -u origin HEAD`
+   - Это покрывает случай первого push новой ветки
+
+---
+
+### 2.2. Interactive Mode Pipeline
+
+**Расположение:** `src/hooks/use-input-handler.ts:347-548`
+
+**Назначение:** Выполнение commit и push с real-time обновлениями UI и отображением прогресса.
+
+**Отличия от headless режима:**
+
+1. **Streaming responses:**
+   - Использует `agent.processUserMessageStream()` для генерации commit message
+   - Real-time отображение генерируемого текста
+
+2. **Chat entries:**
+   - Каждый шаг добавляет entry в chat history
+   - Пользователь видит весь процесс
+
+3. **Error handling:**
+   - Ошибки отображаются в чате
+   - Не прерывают сессию (в отличие от headless)
+
+**Abbreviated ASCII схема (показывает отличия):**
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            COMMIT MESSAGE GENERATION PIPELINE (Interactive)             │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌──────────────────────────┐
+│ User types: /commit-and- │
+│ push in chat             │
+└────────┬─────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Add user command entry to chat (line 348-353)         │
+│ → User sees: "User: /commit-and-push"                 │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Check git status                                       │
+│ Add progress entry to chat (line 360-378)             │
+│ → User sees: "Checking for changes..."                │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Add staged files: git add .                           │
+│ Add progress entry to chat (line 399-413)             │
+│ → User sees: "Staging files..."                       │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Generate commit message via STREAMING                  │
+│ for await (chunk of stream) (line 433-476)            │
+│                                                        │
+│ → User sees: "Generating commit message..."           │
+│   Then: "feat: add new..." (streaming character by    │
+│   character)                                           │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Create commit with message                            │
+│ Add result entry to chat (line 478-501)               │
+│ → User sees: "✓ Commit created: feat: add new..."     │
+└────────┬───────────────────────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────────────────┐
+│ Push to remote                                         │
+│ Add result entry to chat (line 504-534)               │
+│ → User sees: "✓ Successfully pushed to remote"        │
+└────────────────────────────────────────────────────────┘
+```
+
+**Данные между промтами (то же что в headless, но через UI):**
+
+```typescript
+Chat History Updates:
+[
+  { type: "user", content: "/commit-and-push" },
+  { type: "assistant", content: "Checking for changes..." },
+  { type: "assistant", content: "Staging files..." },
+  { type: "assistant", content: "Generating commit message...", streaming: true },
+  { type: "assistant", content: "feat: add new search feature", streaming: false },
+  { type: "assistant", content: "✓ Commit created: feat: add new search feature" },
+  { type: "assistant", content: "✓ Successfully pushed to remote" }
+]
+```
+
+**Ключевые моменты:**
+
+1. **Real-time UI:**
+   - Каждый этап виден пользователю
+   - Streaming генерации commit message
+   - Прогресс-индикаторы
+
+2. **Non-blocking:**
+   - Ошибки показываются в чате
+   - Пользователь может продолжать работу
+   - История сохраняется
+
+3. **Same prompts:**
+   - Использует те же промты что и headless
+   - Та же логика генерации
+   - Отличается только способ отображения
+
+---
+
