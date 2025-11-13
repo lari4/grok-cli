@@ -592,3 +592,128 @@ Update existing todos in the todo list
 
 ---
 
+## Пользовательские промты интерфейса
+
+Эта секция содержит текстовое содержимое, которое отображается пользователю через UI интерфейс. Хотя технически это не промты для AI, они являются важной частью пользовательского опыта и обучения.
+
+### 5.1. Help команда
+
+**Расположение:** `src/hooks/use-input-handler.ts:258-304`
+
+**Триггер:** Пользователь вводит `/help`
+
+**Назначение:** Показывает справочную информацию о доступных командах, хоткеях и возможностях Grok CLI.
+
+**Содержимое:**
+
+```
+Grok CLI Help:
+
+Built-in Commands:
+  /clear      - Clear chat history
+  /help       - Show this help
+  /models     - Switch between available models
+  /exit       - Exit application
+  exit, quit  - Exit application
+
+Git Commands:
+  /commit-and-push - AI-generated commit + push to remote
+
+Enhanced Input Features:
+  ↑/↓ Arrow   - Navigate command history
+  Ctrl+C      - Clear input (press twice to exit)
+  Ctrl+←/→    - Move by word
+  Ctrl+A/E    - Move to line start/end
+  Ctrl+W      - Delete word before cursor
+  Ctrl+K      - Delete to end of line
+  Ctrl+U      - Delete to start of line
+  Shift+Tab   - Toggle auto-edit mode (bypass confirmations)
+
+Direct Commands (executed immediately):
+  ls [path]   - List directory contents
+  pwd         - Show current directory
+  cd <path>   - Change directory
+  cat <file>  - View file contents
+  mkdir <dir> - Create directory
+  touch <file>- Create empty file
+
+Model Configuration:
+  Edit ~/.grok/models.json to add custom models (Claude, GPT, Gemini, etc.)
+
+For complex operations, just describe what you want in natural language.
+Examples:
+  "edit package.json and add a new script"
+  "create a new React component called Header"
+  "show me all TypeScript files in this project"
+```
+
+**Категории:**
+1. **Built-in Commands** - встроенные команды для управления приложением
+2. **Git Commands** - специализированные git команды с AI помощью
+3. **Enhanced Input Features** - клавиатурные хоткеи для улучшенного ввода
+4. **Direct Commands** - команды, которые выполняются немедленно без AI обработки
+5. **Model Configuration** - информация о кастомизации моделей
+6. **Examples** - примеры использования natural language
+
+---
+
+### 5.2. Startup Tips
+
+**Расположение:** `src/ui/components/chat-interface.tsx:295-312`
+
+**Триггер:** Показывается при первом запуске, когда история чата пуста
+
+**Назначение:** Быстрый onboarding для новых пользователей с основными советами по использованию Grok CLI.
+
+**Содержимое:**
+
+```
+Tips for getting started:
+1. Ask questions, edit files, or run commands.
+2. Be specific for the best results.
+3. Create GROK.md files to customize your interactions with Grok.
+4. Press Shift+Tab to toggle auto-edit mode.
+5. /help for more information.
+```
+
+**Особенности отображения:**
+- Показывается с цветом `cyan` для заголовка
+- Показывается с цветом `gray` для каждого совета
+- Автоматически скрывается после появления первого сообщения в чате
+- Не показывается если открыт диалог подтверждения
+
+**Ключевые советы:**
+1. Основные возможности (вопросы, редактирование, команды)
+2. Важность точности для лучших результатов
+3. Кастомизация через GROK.md файлы
+4. Быстрый доступ к auto-edit режиму
+5. Ссылка на help команду для подробной информации
+
+---
+
+## Заключение
+
+Эта документация охватывает все AI промты и пользовательский текстовый контент, используемый в Grok CLI:
+
+### Промты для AI:
+1. **Системные промты** - определяют поведение агента
+2. **Промты генерации контента** - создание commit messages
+3. **Промты редактирования кода** - Morph Fast Apply инструкции
+4. **Описания инструментов** - спецификации всех доступных tools
+
+### Пользовательский контент:
+5. **UI промты** - help, tips, onboarding
+
+### Ключевые технологии:
+- **Основная модель:** Grok (X.AI) через OpenAI-compatible API
+- **Дополнительная модель:** Morph Fast Apply для высокоскоростного редактирования
+- **API endpoints:**
+  - Grok: `https://api.x.ai/v1`
+  - Morph: `https://api.morphllm.com/v1`
+
+### Конфигурация:
+- **Пользовательские настройки:** `~/.grok/user-settings.json`
+- **Проектные настройки:** `.grok/settings.json`
+- **Кастомные инструкции:** `.grok/GROK.md`
+- **Модели:** `~/.grok/models.json`
+
